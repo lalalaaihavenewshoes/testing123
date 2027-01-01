@@ -1,26 +1,23 @@
 # BiliSubs
 
-iPadOS 17+ SwiftUI player with SRT/VTT subtitles and Picture in Picture.
+Live transcription and translation from the iPad microphone. iOS / iPadOS 18+.
+Everything runs on the device with Apple frameworks.
 
 ## Layout
-    project.yml                    XcodeGen spec
-    .github/workflows/build.yml    CI: builds an unsigned IPA
-    Sources/BiliSubs/*.swift
+    project.yml                    XcodeGen spec (single target)
+    .github/workflows/build.yml    builds an unsigned IPA
+    BiliSubs/                      app source
+The old `Sources/` folder and `BiliSubs.zip` are not used by the build.
 
-## Build (macOS with Xcode)
-    brew install xcodegen
-    xcodegen generate
-    xcodebuild -project BiliSubs.xcodeproj -scheme BiliSubs \
-      -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+## Install
+Download the BiliSubs-unsigned-ipa artifact and sign it with AltStore, SideStore or
+Sideloadly.
 
-## IPA
-Push this folder to the root of a GitHub repo, open Actions, and download the
-BiliSubs-unsigned-ipa artifact. It must be signed before it will install
-(for example with AltStore or Sideloadly and your own Apple ID).
+## First run
+1. Allow Speech Recognition and Microphone.
+2. Add a keyboard for the spoken language and enable Dictation.
+3. Tap the download button to get the translation languages.
 
-## Limits
-- No translation: you supply the English SRT/VTT.
-- BV links use unofficial Bilibili web endpoints (no login, single-file MP4 only).
-- Streams that require a custom Referer header will not play. DRM video will not render.
-- PiP does not run in every simulator; test on a real iPad.
-- Subtitles are drawn into frames during PiP. Video rotation metadata is not applied.
+## Using it with another app
+Tap Start PiP, then open the other app and play its sound through the speaker.
+The microphone cannot hear audio that goes to headphones.

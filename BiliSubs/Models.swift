@@ -19,9 +19,25 @@ struct SpeechLanguage: Identifiable, Sendable {
 
 enum DisplayMode: String, CaseIterable, Identifiable, Sendable {
     case bilingual = "Bilingual"
-    case translated = "Translated Only"
+    case translated = "English Only"
     case original = "Original Only"
     var id: String { rawValue }
+}
+
+/// One recognized utterance.
+struct CaptionSegment: Sendable, Equatable {
+    let id: Int
+    let text: String
+    let isFinal: Bool
+    let start: Date
+    let end: Date
+}
+
+/// A caption as shown on screen.
+struct CaptionLine: Identifiable, Equatable, Sendable {
+    let id: String
+    var original: String
+    var translation: String
 }
 
 struct HistoryEntry: Codable, Identifiable, Sendable {
@@ -34,9 +50,8 @@ struct HistoryEntry: Codable, Identifiable, Sendable {
 }
 
 struct TranslationJob: Sendable {
-    let session: String
+    let key: String
     let segment: CaptionSegment
     let source: String
     let target: String
-    var key: String { "\(session)#\(segment.id)" }
 }

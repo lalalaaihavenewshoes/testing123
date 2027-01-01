@@ -19,7 +19,7 @@ final class PiPController: NSObject, ObservableObject {
             sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
         let controller = AVPictureInPictureController(contentSource: source)
         controller.delegate = self
-        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.canStartPictureInPictureAutomaticallyFromInline = false
         self.controller = controller
     }
 

@@ -8,10 +8,8 @@ final class CaptionCoordinator: ObservableObject {
     @Published var sourceID: String { didSet { languagesChanged() } }
     @Published var targetID: String { didSet { languagesChanged() } }
     @Published var mode: DisplayMode { didSet { saveSettings(); redraw() } }
-    @Published private(set) var micOn = false
-    @Published private(set) var original = ""
-    @Published private(set) var translation = ""
-    @Published private(set) var status = "Not listening"
+    @Published private(set) var isListening = false
+    @Published private(set) var lines: [CaptionLine] = []
     @Published var notice: String? = nil
     @Published private(set) var history: [HistoryEntry]
     /// Used only before iOS 26, where a session must come from `.translationTask`.
@@ -22,14 +20,13 @@ final class CaptionCoordinator: ObservableObject {
 
     private let audio = AudioController()
     private var recognizer: LiveRecognizer?
-    private var observer: DarwinObserver?
     private var directTranslation: Task<Void, Never>?
     private var activated = false
-    private let launchDate = Date()
+    private let historySession = UUID().uuidString
 
-    private var currentKey = ""
     private var seenText: [String: String] = [:]
     private var finished: Set<String> = []
+    private var cleared: Set<String> = []
     private var finalJobs: [TranslationJob] = []
     private var partialJob: TranslationJob?
 
@@ -44,63 +41,55 @@ final class CaptionCoordinator: ObservableObject {
         pip = PiPController(displayLayer: renderer.displayLayer)
     }
 
-    // MARK: - Lifecycle
+    // MARK: - Listening
 
     func activate() async {
-        if !activated {
-            activated = true
-            SharedStore.sourceLocale = sourceID
-            observer = DarwinObserver(name: SharedStore.notificationName) { [weak self] in
-                Task { @MainActor [weak self] in self?.readSnapshot() }
-            }
-            renderer.onTick = { [weak self] in self?.pip.refresh() }
-            renderer.start()
-            redraw()
-            configureTranslation()
-        }
-        // The extension cannot show permission prompts, so ask here.
-        if await Self.requestSpeechAuthorization() != .authorized {
-            notice = "Speech Recognition permission is required (Settings > BiliSubs)."
-        }
-        resumeAudio()
-        readSnapshot()
+        guard !activated else { return }
+        activated = true
+        renderer.onTick = { [weak self] in self?.pip.refresh() }
+        renderer.start()
+        redraw()
+        configureTranslation()
+        await resume()
     }
 
-    func resumeAudio() {
-        guard activated, !micOn, !audio.isRunning else { return }
-        do { try audio.startKeepAlive() } catch { notice = "Audio: \(error.localizedDescription)" }
-    }
-
-    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
-        await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+    func toggleListening() {
+        if isListening {
+            pause()
+        } else {
+            Task { await resume() }
         }
     }
 
-    // MARK: - Microphone mode
-
-    func setMicrophone(_ on: Bool) async {
-        recognizer?.stop()
-        recognizer = nil
-        micOn = false
-
-        guard on else {
-            status = "Not listening"
-            do { try audio.startKeepAlive() } catch { notice = error.localizedDescription }
+    private func resume() async {
+        guard await Self.requestSpeechAuthorization() == .authorized else {
+            notice = "Allow Speech Recognition in Settings > BiliSubs."
             return
         }
         guard await AVAudioApplication.requestRecordPermission() else {
-            notice = "Microphone permission was denied."
+            notice = "Allow Microphone access in Settings > BiliSubs."
             return
         }
+        startListening()
+    }
+
+    private func startListening() {
+        stopRecognizer()
         do {
-            let session = UUID().uuidString
+            // Each recognizer numbers its segments from 1, so keys include its own ID.
+            let recognizerID = UUID().uuidString
+            let source = translationID(for: sourceID)
+            let target = targetID
             let owner = self
             let recognizer = try LiveRecognizer(
                 localeID: sourceID,
                 onSegment: { segment in
                     DispatchQueue.main.async {
-                        MainActor.assumeIsolated { owner.ingest(segment, session: session) }
+                        MainActor.assumeIsolated {
+                            owner.ingest(TranslationJob(key: "\(recognizerID)#\(segment.id)",
+                                                        segment: segment,
+                                                        source: source, target: target))
+                        }
                     }
                 },
                 onError: { message in
@@ -109,32 +98,52 @@ final class CaptionCoordinator: ObservableObject {
                     }
                 })
             recognizer.start()
-            try audio.startMicrophone(recognizer)
             self.recognizer = recognizer
-            micOn = true
-            status = "Listening to microphone"
+            try audio.startMicrophone(recognizer)
+            isListening = true
             notice = nil
         } catch {
+            stopRecognizer()
+            isListening = false
             notice = error.localizedDescription
-            try? audio.startKeepAlive()
         }
     }
 
-    // MARK: - Incoming captions
+    private func stopRecognizer() {
+        recognizer?.stop()
+        recognizer = nil
+    }
 
-    private func readSnapshot() {
-        guard !micOn, let snapshot = SharedStore.read(),
-              snapshot.updatedAt > launchDate.addingTimeInterval(-30) else { return }
-        status = snapshot.isRunning ? "Listening to app audio" : "Broadcast stopped"
-        if let error = snapshot.error { notice = error }
-        for segment in snapshot.segments {
-            ingest(segment, session: snapshot.session)
+    private func pause() {
+        audio.stop()
+        stopRecognizer()
+        isListening = false
+        // Keeps the app alive so a PiP window stays up while paused.
+        do { try audio.startKeepAlive() } catch { notice = error.localizedDescription }
+    }
+
+    /// Restarts the microphone after an interruption or audio route change.
+    func recover() {
+        if isListening, !audio.isRunning { startListening() }
+    }
+
+    func clearScreen() {
+        cleared.formUnion(lines.map(\.id))
+        lines = []
+        redraw()
+        if isListening { startListening() }
+    }
+
+    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
         }
     }
 
-    private func ingest(_ segment: CaptionSegment, session: String) {
-        let job = TranslationJob(session: session, segment: segment,
-                                 source: translationID(for: sourceID), target: targetID)
+    // MARK: - Incoming speech
+
+    private func ingest(_ job: TranslationJob) {
+        let segment = job.segment
         guard !finished.contains(job.key) else { return }
         if !segment.isFinal, seenText[job.key] == segment.text { return }
         seenText[job.key] = segment.text
@@ -143,16 +152,22 @@ final class CaptionCoordinator: ObservableObject {
             seenText[job.key] = nil
         }
 
-        // Older finished lines still go to history but do not replace the newest caption.
-        let isNewest = currentKey.isEmpty || job.key == currentKey || isAfter(job)
-        if isNewest {
-            if job.key != currentKey { translation = "" }
-            currentKey = job.key
-            original = segment.text
+        let sameLanguage = job.source == job.target
+        if !cleared.contains(job.key) {
+            if let index = lines.lastIndex(where: { $0.id == job.key }) {
+                lines[index].original = segment.text
+                if sameLanguage { lines[index].translation = segment.text }
+            } else {
+                lines.append(CaptionLine(id: job.key, original: segment.text,
+                                         translation: sameLanguage ? segment.text : ""))
+                if lines.count > 200 { lines.removeFirst(lines.count - 200) }
+            }
         }
 
-        if job.source == job.target {
-            complete(job, translated: segment.text, error: nil)
+        // A line from before a language change cannot use the new session.
+        let outdated = job.source != translationID(for: sourceID) || job.target != targetID
+        if sameLanguage || outdated {
+            complete(job, translated: "", error: nil)
         } else if segment.isFinal {
             if partialJob?.key == job.key { partialJob = nil }
             finalJobs.append(job)
@@ -160,12 +175,6 @@ final class CaptionCoordinator: ObservableObject {
             partialJob = job
         }
         redraw()
-    }
-
-    private func isAfter(_ job: TranslationJob) -> Bool {
-        let parts = currentKey.split(separator: "#")
-        guard parts.count == 2, String(parts[0]) == job.session, let id = Int(parts[1]) else { return true }
-        return job.segment.id > id
     }
 
     // MARK: - Translation
@@ -235,15 +244,14 @@ final class CaptionCoordinator: ObservableObject {
 
     private func complete(_ job: TranslationJob, translated: String, error: String?) {
         if let error { notice = "Translation: \(error). Try Download Languages." }
-        if job.key == currentKey, !translated.isEmpty {
-            translation = translated
+        if !translated.isEmpty, let index = lines.lastIndex(where: { $0.id == job.key }) {
+            lines[index].translation = translated
             redraw()
         }
         if job.segment.isFinal {
             history.append(HistoryEntry(
-                session: job.session, start: job.segment.start, end: job.segment.end,
-                original: job.segment.text,
-                translation: job.source == job.target ? "" : translated))
+                session: historySession, start: job.segment.start, end: job.segment.end,
+                original: job.segment.text, translation: translated))
             history = Array(history.suffix(2000))
             HistoryStore.save(history)
         }
@@ -255,13 +263,12 @@ final class CaptionCoordinator: ObservableObject {
 
     private func languagesChanged() {
         saveSettings()
-        SharedStore.sourceLocale = sourceID
         partialJob = nil
+        let pending = finalJobs
         finalJobs = []
-        translation = ""
+        for job in pending { complete(job, translated: "", error: nil) }
         if activated { configureTranslation() }
-        redraw()
-        if micOn { Task { await setMicrophone(true) } }
+        if isListening { startListening() }
     }
 
     private func saveSettings() {
@@ -272,7 +279,9 @@ final class CaptionCoordinator: ObservableObject {
     }
 
     private func redraw() {
-        renderer.update(original: original, translation: translation, mode: mode)
+        renderer.update(original: lines.last?.original ?? "",
+                        translation: lines.last?.translation ?? "",
+                        mode: mode)
     }
 
     func clearHistory() {

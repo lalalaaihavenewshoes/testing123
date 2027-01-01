@@ -20,6 +20,7 @@ struct TextDocument: FileDocument {
 
 struct HistoryView: View {
     @ObservedObject var model: CaptionCoordinator
+    @Environment(\.dismiss) private var dismiss
     @State private var document = TextDocument(text: "")
     @State private var contentType = UTType.plainText
     @State private var exporting = false
@@ -62,7 +63,12 @@ struct HistoryView: View {
         }
         .navigationTitle("History")
         .toolbar {
-            Button("Clear", role: .destructive) { model.clearHistory() }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Done") { dismiss() }
+            }
+            ToolbarItem(placement: .destructiveAction) {
+                Button("Delete All", role: .destructive) { model.clearHistory() }
+            }
         }
         .fileExporter(isPresented: $exporting, document: document,
                       contentType: contentType, defaultFilename: "BiliSubs") { result in

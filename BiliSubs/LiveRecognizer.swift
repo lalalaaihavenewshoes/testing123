@@ -8,7 +8,7 @@ enum RecognizerError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notAuthorized:
-            return "Open BiliSubs and allow Speech Recognition first."
+            return "Allow Speech Recognition in Settings > BiliSubs."
         case .unavailable(let locale):
             return "On-device speech recognition is not available for \(locale). "
                 + "Add that keyboard language and turn on Dictation in Settings."
@@ -78,10 +78,6 @@ final class LiveRecognizer: @unchecked Sendable {
             task = nil
             request = nil
         }
-    }
-
-    func append(_ sampleBuffer: CMSampleBuffer) {
-        queue.sync { request?.appendAudioSampleBuffer(sampleBuffer) }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {

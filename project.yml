@@ -2,34 +2,21 @@ name: BiliSubs
 options:
   deploymentTarget:
     iOS: "18.0"
-settings:
-  base:
-    # To use your own identifiers, change these two lines (and APP_GROUP_ID in build.yml).
-    APP_BUNDLE_ID: com.bigrat.bilisubs
-    APP_GROUP_ID: group.com.bilisubs.shared
-    SWIFT_VERSION: "6.0"
-    TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "2.0"
-    CURRENT_PROJECT_VERSION: "2"
 targets:
   BiliSubs:
     type: application
     platform: iOS
-    sources: [BiliSubs, Shared]
-    dependencies:
-      - target: BiliSubsBroadcast
-        embed: true
+    sources: [BiliSubs]
     info:
-      path: Generated/App-Info.plist
+      path: Generated/Info.plist
       properties:
         CFBundleDisplayName: BiliSubs
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        AppGroupID: $(APP_GROUP_ID)
+        CFBundleShortVersionString: "3.0"
+        CFBundleVersion: "3"
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         NSSpeechRecognitionUsageDescription: Turns speech into captions on this device.
-        NSMicrophoneUsageDescription: Captions nearby speech in Microphone mode.
+        NSMicrophoneUsageDescription: Listens to nearby speech to caption and translate it.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -39,34 +26,9 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-    entitlements:
-      path: Generated/App.entitlements
-      properties:
-        com.apple.security.application-groups: [$(APP_GROUP_ID)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
+        PRODUCT_BUNDLE_IDENTIFIER: com.bigrat.bilisubs
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "6.0"
     scheme: {}
-  BiliSubsBroadcast:
-    type: app-extension
-    platform: iOS
-    sources: [BiliSubsBroadcast, Shared]
-    info:
-      path: Generated/Broadcast-Info.plist
-      properties:
-        CFBundleDisplayName: BiliSubs Captions
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        AppGroupID: $(APP_GROUP_ID)
-        NSSpeechRecognitionUsageDescription: Turns speech into captions on this device.
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
-          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
-    entitlements:
-      path: Generated/Broadcast.entitlements
-      properties:
-        com.apple.security.application-groups: [$(APP_GROUP_ID)]
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).broadcast

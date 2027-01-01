@@ -1,7 +1,11 @@
 @preconcurrency import AVFoundation
 
-/// Keeps the app running in the background with silent, mixable audio,
-/// and captures the microphone in Microphone mode.
+enum AudioError: LocalizedError {
+    case noInput
+    var errorDescription: String? { "No microphone input is available." }
+}
+
+/// Captures the microphone. While paused, silent mixable audio keeps PiP alive.
 /// Not actor-isolated: the tap block runs on an audio thread.
 final class AudioController {
     private var engine: AVAudioEngine?
@@ -48,7 +52,10 @@ final class AudioController {
 
         if let recognizer {
             let input = engine.inputNode
-            input.installTap(onBus: 0, bufferSize: 4096, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            let inputFormat = input.outputFormat(forBus: 0)
+            // installTap raises an exception if no input is available.
+            guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else { throw AudioError.noInput }
+            input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { buffer, _ in
                 recognizer.append(buffer)
             }
             hasTap = true

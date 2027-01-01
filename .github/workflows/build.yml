@@ -3,8 +3,6 @@ on:
   push:
     branches: ['**']
   workflow_dispatch:
-env:
-  APP_GROUP_ID: group.com.bilisubs.shared
 jobs:
   build:
     runs-on: macos-26
@@ -17,7 +15,7 @@ jobs:
           set -o pipefail
           xcodebuild -project BiliSubs.xcodeproj -scheme BiliSubs -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO APP_GROUP_ID="$APP_GROUP_ID" build | tee xcodebuild.log
+            CODE_SIGNING_ALLOWED=NO build | tee xcodebuild.log
       - name: Show compile errors
         if: failure()
         run: grep -E "error:" xcodebuild.log | sort -u || true
@@ -25,14 +23,7 @@ jobs:
         run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/BiliSubs.app Payload/
-          APPEX=Payload/BiliSubs.app/PlugIns/BiliSubsBroadcast.appex
-          test -d "$APPEX"
-          # Ad-hoc sign so the sideloading tool can see the App Group entitlement.
-          /usr/libexec/PlistBuddy \
-            -c "Add :com.apple.security.application-groups array" \
-            -c "Add :com.apple.security.application-groups:0 string $APP_GROUP_ID" ents.plist
-          codesign --force --sign - --entitlements ents.plist "$APPEX"
-          codesign --force --sign - --entitlements ents.plist Payload/BiliSubs.app
+          test ! -d Payload/BiliSubs.app/PlugIns
           zip -qr BiliSubs-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
