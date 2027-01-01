@@ -20,7 +20,7 @@ struct ContentView: View {
             HStack {
                 Spacer()
                 VideoSurface(displayLayer: model.renderer.displayLayer)
-                    .frame(width: 192, height: 60)
+                    .frame(width: 192, height: 96)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)
             }

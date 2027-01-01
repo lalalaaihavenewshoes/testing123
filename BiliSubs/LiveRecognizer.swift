@@ -92,7 +92,7 @@ final class LiveRecognizer: @unchecked Sendable {
         request.taskHint = .dictation
         self.request = request
         requestStart = Date()
-        segmenter.resetTranscript()
+        segmenter.endUtterance()
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             self?.handle(result, error, generation: current)
         }
@@ -105,12 +105,9 @@ final class LiveRecognizer: @unchecked Sendable {
             failures = 0
             let transcription = result.bestTranscription
             emit(segmenter.update(transcription.formattedString, now: Date()))
-            // Metadata marks the end of an utterance; the transcript resets after it.
+            // Apple ends utterances at short pauses. Start a new request, keeping the
+            // unfinished words; the segmenter decides when the line is really over.
             if result.isFinal || result.speechRecognitionMetadata != nil {
-                // Confidence is only filled in on finished results (0 means unknown).
-                let scores = transcription.segments.map(\.confidence).filter { $0 > 0 }
-                let average = scores.isEmpty ? 1 : scores.reduce(0, +) / Float(scores.count)
-                emit(average < 0.3 ? segmenter.discardTail(now: Date()) : segmenter.commitTail(now: Date()))
                 restart(after: 0)
                 return
             }
@@ -119,17 +116,15 @@ final class LiveRecognizer: @unchecked Sendable {
         if let error {
             failures += 1
             if failures == 10 { onError("Speech: \(error.localizedDescription)") }
-            emit(segmenter.commitTail(now: Date()))
             restart(after: min(Double(failures) * 0.3, 3))
         }
     }
 
     private func tick() {
         emit(segmenter.tick(now: Date()))
-        // Start a fresh request before the one-minute mark, preferably between clauses.
+        // Start a fresh request before the one-minute mark, preferably between lines.
         let age = Date().timeIntervalSince(requestStart)
         if request != nil, age > 55 || (age > 40 && segmenter.tail.isEmpty) {
-            emit(segmenter.commitTail(now: Date()))
             restart(after: 0)
         }
     }

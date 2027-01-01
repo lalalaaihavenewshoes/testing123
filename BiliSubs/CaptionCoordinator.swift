@@ -164,14 +164,6 @@ final class CaptionCoordinator: ObservableObject {
             seenText[job.key] = nil
         }
 
-        // An empty segment withdraws words judged to be noise.
-        if segment.text.isEmpty {
-            lines.removeAll { $0.id == job.key }
-            if partialJob?.key == job.key { partialJob = nil }
-            redraw()
-            return
-        }
-
         let sameLanguage = job.source == job.target
         if !cleared.contains(job.key) {
             if let index = lines.lastIndex(where: { $0.id == job.key }) {
@@ -312,31 +304,30 @@ final class CaptionCoordinator: ObservableObject {
         defaults.set(mode.rawValue, forKey: "mode")
     }
 
-    /// The PiP window shows only the newest one or two short rows.
+    /// Up to two finished captions, dimmed, above the current one.
     private func redraw() {
-        // The previous clause is shown only if there was no pause before the current one.
-        func recent(_ candidates: [CaptionLine]) -> [CaptionLine] {
-            let last = Array(candidates.suffix(2))
-            guard last.count == 2,
-                  last[1].start.timeIntervalSince(last[0].end) < ClauseSegmenter.pause else {
-                return Array(last.suffix(1))
-            }
-            return last
-        }
-
         var rows: [CaptionRow] = []
-        switch mode {
-        case .original:
-            rows = recent(lines).map { CaptionRow(text: CaptionText.latest($0.original), isPrimary: true) }
-        case .translated:
-            rows = recent(lines.filter { !$0.translation.isEmpty })
-                .map { CaptionRow(text: CaptionText.latest($0.translation), isPrimary: true) }
-        case .bilingual:
-            if let line = lines.last {
-                rows.append(CaptionRow(text: CaptionText.latest(line.original), isPrimary: false))
-                if !line.translation.isEmpty {
-                    rows.append(CaptionRow(text: CaptionText.latest(line.translation), isPrimary: true))
+        for line in lines.dropLast().suffix(2) {
+            let text: String
+            switch mode {
+            case .original: text = line.original
+            case .translated: text = line.translation
+            case .bilingual: text = line.translation.isEmpty ? line.original : line.translation
+            }
+            if !text.isEmpty {
+                rows.append(CaptionRow(text: CaptionText.latest(text, maxCharacters: 30, maxWords: 18),
+                                       role: .past))
+            }
+        }
+        if let line = lines.last {
+            if mode == .original {
+                rows.append(CaptionRow(text: CaptionText.latest(line.original), role: .current))
+            } else {
+                if mode == .bilingual {
+                    rows.append(CaptionRow(text: CaptionText.latest(line.original), role: .source))
                 }
+                let translated = line.translation.isEmpty ? "…" : CaptionText.latest(line.translation)
+                rows.append(CaptionRow(text: translated, role: .current))
             }
         }
         renderer.update(rows)

@@ -11,7 +11,6 @@ enum CaptionText {
     }
 
     static let strongStops: Set<Character> = ["。", "！", "？", ".", "!", "?", "；", ";"]
-    static let softStops: Set<Character> = ["，", ",", "、"]
     private static let fillers: Set<String> = ["嗯", "啊", "呃", "哦", "唔", "诶", "uh", "um", "hmm", "mm", "ah", "oh"]
 
     static func isCJK(_ character: Character) -> Bool {
@@ -51,6 +50,17 @@ enum CaptionText {
         return units
     }
 
+    static func isFiller(_ text: String) -> Bool {
+        units(text).allSatisfy { fillers.contains($0.key) }
+    }
+
+    /// Joins two pieces of one sentence, adding a space only between non-CJK words.
+    static func join(_ first: String, _ second: String) -> String {
+        guard let end = first.last, let start = second.first else { return first + second }
+        let noSpace = isCJK(end) || isCJK(start) || "，、。！？；".contains(end)
+        return first + (noSpace ? "" : " ") + second
+    }
+
     /// Single stray words and fillers are usually music mistaken for speech.
     static func isNoise(_ text: String) -> Bool {
         let found = units(text)
@@ -59,7 +69,7 @@ enum CaptionText {
     }
 
     /// Keeps the newest part of `text`, cutting only between words.
-    static func latest(_ text: String, maxCharacters: Int = 25, maxWords: Int = 16) -> String {
+    static func latest(_ text: String, maxCharacters: Int = 42, maxWords: Int = 28) -> String {
         let found = units(text)
         let limit = found.contains(where: \.isCJK) ? maxCharacters : maxWords
         guard found.count > limit else { return text }
@@ -70,27 +80,50 @@ enum CaptionText {
 /// Splits a growing transcript into clauses. A committed clause never changes again,
 /// even if the recognizer later rewrites the words.
 struct ClauseSegmenter {
-    static let maxWeight = 20.0
-    static let pause: TimeInterval = 1.2
+    static let maxWeight = 40.0
+    static let pause: TimeInterval = 2.2
+    /// Wait after a final full stop, which the recognizer often rewrites.
+    static let stopDelay: TimeInterval = 0.9
 
     private(set) var tail = ""
     private var committed: [String] = []
+    /// Unfinished words kept from an earlier recognition utterance.
+    private var carry = ""
+    private var raw = ""
+    /// `carry` followed by the current utterance.
     private var transcript = ""
     private var nextID = 1
     private var shown = false
     private var start = Date()
     private var lastChange = Date()
 
-    /// Call when a new recognition request begins.
-    mutating func resetTranscript() {
+    /// Call when the recognizer starts a new utterance or request. Unfinished words are
+    /// carried over, so only punctuation, a real pause or the length limit ends a line.
+    mutating func endUtterance() {
+        var kept = tail
+        // Apple adds a full stop whenever an utterance ends, even in mid-sentence.
+        while let last = kept.last, last == "。" || last == "." { kept.removeLast() }
+        if CaptionText.isFiller(kept) { kept = "" }
+        carry = kept
+        tail = kept
+        transcript = kept
+        raw = ""
         committed = []
-        transcript = ""
-        tail = ""
+    }
+
+    /// Once the carried words are committed they can be forgotten.
+    private mutating func dropCarry() {
+        let count = CaptionText.units(carry).count
+        guard count > 0, committed.count >= count else { return }
+        committed.removeFirst(count)
+        carry = ""
+        transcript = raw
     }
 
     mutating func update(_ newTranscript: String, now: Date) -> [CaptionSegment] {
-        guard !newTranscript.isEmpty, newTranscript != transcript else { return [] }
-        transcript = newTranscript
+        guard !newTranscript.isEmpty, newTranscript != raw else { return [] }
+        raw = newTranscript
+        transcript = CaptionText.join(carry, raw)
         var output: [CaptionSegment] = []
 
         while true {
@@ -102,6 +135,7 @@ struct ClauseSegmenter {
             let clause = String(transcript[rest[0].range.lowerBound..<end])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             committed += rest[0...cut].map(\.key)
+            dropCarry()
             output += finish(clause, now: now)
         }
 
@@ -125,8 +159,8 @@ struct ClauseSegmenter {
     /// Commits after a pause, or sooner when the clause already ends in punctuation.
     mutating func tick(now: Date) -> [CaptionSegment] {
         guard let last = tail.last else { return [] }
-        let stopped = CaptionText.strongStops.contains(last) || CaptionText.softStops.contains(last)
-        guard now.timeIntervalSince(lastChange) >= (stopped ? 0.45 : Self.pause) else { return [] }
+        let stopped = CaptionText.strongStops.contains(last)
+        guard now.timeIntervalSince(lastChange) >= (stopped ? Self.stopDelay : Self.pause) else { return [] }
         return commitTail(now: now)
     }
 
@@ -135,23 +169,10 @@ struct ClauseSegmenter {
         let units = CaptionText.units(transcript)
         let offset = tailOffset(units)
         committed += units[offset...].map(\.key)
+        dropCarry()
         let clause = tail
         tail = ""
         return finish(clause, now: now)
-    }
-
-    /// Drops the uncommitted words; an empty final segment removes them from the screen.
-    mutating func discardTail(now: Date) -> [CaptionSegment] {
-        guard !tail.isEmpty else { return [] }
-        let units = CaptionText.units(transcript)
-        let offset = tailOffset(units)
-        committed += units[offset...].map(\.key)
-        tail = ""
-        guard shown else { return [] }
-        let removal = segment("", isFinal: true, now: now)
-        nextID += 1
-        shown = false
-        return [removal]
     }
 
     private mutating func finish(_ clause: String, now: Date) -> [CaptionSegment] {
@@ -207,7 +228,6 @@ struct ClauseSegmenter {
             guard index + 1 < rest.count else { break }
             let between = transcript[rest[index].range.upperBound..<rest[index + 1].range.lowerBound]
             if between.contains(where: { CaptionText.strongStops.contains($0) }), weight >= 2 { return index }
-            if between.contains(where: { CaptionText.softStops.contains($0) }), weight >= 4 { return index }
         }
         return nil
     }

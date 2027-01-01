@@ -22,14 +22,10 @@ final class AudioController {
     func startMicrophone(_ recognizer: LiveRecognizer) throws {
         stop()
         let session = AVAudioSession.sharedInstance()
-        // Not .voiceChat: its echo cancellation would remove the video playing on this iPad.
-        // Not Bluetooth HFP: a headset mic cannot hear the iPad speaker.
-        let options: AVAudioSession.CategoryOptions = [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP]
-        do {
-            try session.setCategory(.playAndRecord, mode: .spokenAudio, options: options)
-        } catch {
-            try session.setCategory(.playAndRecord, mode: .default, options: options)
-        }
+        // .default keeps the system's normal microphone gain. Not .voiceChat, whose echo
+        // cancellation would remove the video playing on this iPad.
+        try session.setCategory(.playAndRecord, mode: .default,
+                                options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true)
         try startEngine(recognizer: recognizer)
     }
@@ -61,10 +57,8 @@ final class AudioController {
             let inputFormat = input.outputFormat(forBus: 0)
             // installTap raises an exception if no input is available.
             guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else { throw AudioError.noInput }
-            let filter = VoiceFilter(sampleRate: inputFormat.sampleRate,
-                                     channelCount: Int(inputFormat.channelCount))
             input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
-                recognizer.append(filter.process(buffer))
+                recognizer.append(buffer)
             }
             hasTap = true
         }
