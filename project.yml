@@ -1,0 +1,31 @@
+name: BiliSubs
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  BiliSubs:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/BiliSubs
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: BiliSubs
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsForMedia: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bigrat.bilisubs
+        TARGETED_DEVICE_FAMILY: "2"
+        SWIFT_VERSION: "5.0"
+    scheme: {}
