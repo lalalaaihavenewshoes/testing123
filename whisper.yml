@@ -1,0 +1,8 @@
+# Used when CI has downloaded whisper.cpp: project.yml plus the framework.
+include:
+  - project.yml
+targets:
+  BiliSubs:
+    dependencies:
+      - framework: Vendor/whisper.xcframework
+        embed: true

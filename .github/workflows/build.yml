@@ -8,12 +8,28 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Test caption logic
+      - name: Test caption, history and audio logic
         run: |
-          swiftc -swift-version 5 -o logic-tests BiliSubs/Models.swift BiliSubs/CaptionText.swift Tests/main.swift
+          swiftc -swift-version 5 -o logic-tests BiliSubs/Models.swift BiliSubs/CaptionText.swift \
+            BiliSubs/HistoryStore.swift BiliSubs/AudioProcessing.swift Tests/main.swift
           ./logic-tests
       - run: brew install xcodegen
-      - run: xcodegen generate
+      - name: Fetch whisper.cpp (the app still builds without it)
+        run: |
+          url=https://github.com/ggml-org/whisper.cpp/releases/download/v1.7.5/whisper-v1.7.5-xcframework.zip
+          mkdir -p Vendor whisper-tmp
+          if curl -fsSL --retry 3 -o whisper.zip "$url" && unzip -q whisper.zip -d whisper-tmp; then
+            found=$(find whisper-tmp -type d -name whisper.xcframework | head -1)
+            if [ -n "$found" ]; then cp -R "$found" Vendor/; fi
+          fi
+          if [ -d Vendor/whisper.xcframework ]; then
+            echo "SPEC=whisper.yml" >> "$GITHUB_ENV"
+            echo "Whisper: included" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "SPEC=project.yml" >> "$GITHUB_ENV"
+            echo "::warning::whisper.cpp could not be downloaded; building without it."
+          fi
+      - run: xcodegen generate --spec "$SPEC"
       - name: Build
         run: |
           set -o pipefail
@@ -28,7 +44,8 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/BiliSubs.app Payload/
           test ! -d Payload/BiliSubs.app/PlugIns
-          zip -qr BiliSubs-unsigned.ipa Payload
+          if [ "$SPEC" = whisper.yml ]; then test -d Payload/BiliSubs.app/Frameworks/whisper.framework; fi
+          zip -qry BiliSubs-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
           name: BiliSubs-unsigned-ipa

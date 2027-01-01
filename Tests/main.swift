@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 var failures = 0
@@ -76,5 +77,49 @@ check(n.tick(now: at(3)).isEmpty, "filler not committed")
 // Trimming keeps whole words.
 let words = (1...40).map { "word\($0)" }.joined(separator: " ")
 check(CaptionText.latest(words).hasPrefix("…word13 "), "trim keeps whole words")
+
+// Settings for line splitting are honoured.
+var k = ClauseSegmenter()
+k.config.splitOnClauses = true
+out = k.update("首先我们打开软件，然后新建一个图层", now: at(0))
+check(finals(out) == ["首先我们打开软件，"], "clause mode splits on commas: \(finals(out))")
+var p = ClauseSegmenter()
+p.config.pause = 0.8
+_ = p.update("short pause setting", now: at(0))
+check(finals(p.tick(now: at(1))) == ["short pause setting"], "pause setting")
+
+// Fitting a single line keeps the newest words.
+check(CaptionText.tail("one two three four five") { $0.count <= 12 } == "…four five", "ticker fit")
+
+// History: old saves still load, and exports keep every line.
+let old = """
+[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","session":"a","start":0,"end":2,"original":"你好","translation":"Hello"}]
+"""
+let loaded = (try? JSONDecoder().decode([HistoryEntry].self, from: Data(old.utf8))) ?? []
+check(loaded.first?.translated == "Hello" && loaded.first?.end.timeIntervalSinceReferenceDate == 2, "old history loads")
+let many = (0..<2500).map { i in
+    HistoryEntry(session: "s", timestamp: at(Double(i)), sourceLang: "zh-Hans", targetLang: "en-US",
+                 original: "line \(i)", translated: "T\(i)", isFinal: true, segments: [])
+}
+check(HistoryStore.srt(many).contains("\n2500\n"), "SRT keeps every line")
+check(HistoryStore.search(many, "t2499").count == 1, "search")
+
+// Audio: gain is applied without clipping; filters are off by default.
+func peak(_ tuning: AudioTuning, _ frequency: Double, amplitude: Float) -> Float {
+    let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100)!
+    buffer.frameLength = 44_100
+    for i in 0..<44_100 {
+        buffer.floatChannelData![0][i] = amplitude * Float(sin(2 * .pi * frequency * Double(i) / 44_100))
+    }
+    let processor = AudioProcessor()
+    processor.update(tuning)
+    let output = processor.process(buffer).buffer
+    return (22_050..<44_100).map { abs(output.floatChannelData![0][$0]) }.max()!
+}
+check(abs(peak(AudioTuning(), 60, amplitude: 0.5) - 0.5) < 0.01, "audio unchanged by default")
+check(abs(peak(AudioTuning(gainDB: 12), 1000, amplitude: 0.1) - 0.398) < 0.01, "12 dB gain")
+check(peak(AudioTuning(gainDB: 30), 1000, amplitude: 0.9) <= 1, "no clipping")
+check(peak(AudioTuning(highPass: true), 40, amplitude: 0.5) < 0.05, "high-pass")
 
 exit(failures == 0 ? 0 : 1)

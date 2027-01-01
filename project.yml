@@ -11,8 +11,8 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: BiliSubs
-        CFBundleShortVersionString: "3.0"
-        CFBundleVersion: "3"
+        CFBundleShortVersionString: "4.0"
+        CFBundleVersion: "4"
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         NSSpeechRecognitionUsageDescription: Turns speech into captions on this device.

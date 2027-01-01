@@ -11,6 +11,7 @@ enum CaptionText {
     }
 
     static let strongStops: Set<Character> = ["。", "！", "？", ".", "!", "?", "；", ";"]
+    static let softStops: Set<Character> = ["，", ",", "、"]
     private static let fillers: Set<String> = ["嗯", "啊", "呃", "哦", "唔", "诶", "uh", "um", "hmm", "mm", "ah", "oh"]
 
     static func isCJK(_ character: Character) -> Bool {
@@ -75,13 +76,31 @@ enum CaptionText {
         guard found.count > limit else { return text }
         return "…" + String(text[found[found.count - limit].range.lowerBound...])
     }
+
+    /// The longest tail of `text`, cut between words, that `fits`.
+    static func tail(_ text: String, fits: (String) -> Bool) -> String {
+        if fits(text) { return text }
+        let found = units(text)
+        guard found.count > 1 else { return text }
+        var low = 1, high = found.count - 1
+        while low < high {
+            let middle = (low + high) / 2
+            if fits("…" + String(text[found[middle].range.lowerBound...])) { high = middle } else { low = middle + 1 }
+        }
+        return "…" + String(text[found[low].range.lowerBound...])
+    }
+}
+
+struct SegmentationConfig: Codable, Equatable, Sendable {
+    var pause: TimeInterval = 2.2
+    var maxLength: Double = 40
+    var splitOnClauses = false
 }
 
 /// Splits a growing transcript into clauses. A committed clause never changes again,
 /// even if the recognizer later rewrites the words.
 struct ClauseSegmenter {
-    static let maxWeight = 40.0
-    static let pause: TimeInterval = 2.2
+    var config = SegmentationConfig()
     /// Wait after a final full stop, which the recognizer often rewrites.
     static let stopDelay: TimeInterval = 0.9
 
@@ -160,7 +179,8 @@ struct ClauseSegmenter {
     mutating func tick(now: Date) -> [CaptionSegment] {
         guard let last = tail.last else { return [] }
         let stopped = CaptionText.strongStops.contains(last)
-        guard now.timeIntervalSince(lastChange) >= (stopped ? Self.stopDelay : Self.pause) else { return [] }
+            || (config.splitOnClauses && CaptionText.softStops.contains(last))
+        guard now.timeIntervalSince(lastChange) >= (stopped ? min(Self.stopDelay, config.pause) : config.pause) else { return [] }
         return commitTail(now: now)
     }
 
@@ -219,7 +239,7 @@ struct ClauseSegmenter {
         var lengthCut = 0
         for index in rest.indices {
             weight += rest[index].weight
-            if weight > Self.maxWeight {
+            if weight > config.maxLength {
                 // Leave the two newest words free, as they are still likely to change.
                 return max(min(lengthCut, rest.count - 3), 0)
             }
@@ -228,6 +248,8 @@ struct ClauseSegmenter {
             guard index + 1 < rest.count else { break }
             let between = transcript[rest[index].range.upperBound..<rest[index + 1].range.lowerBound]
             if between.contains(where: { CaptionText.strongStops.contains($0) }), weight >= 2 { return index }
+            if config.splitOnClauses, weight >= 4,
+               between.contains(where: { CaptionText.softStops.contains($0) }) { return index }
         }
         return nil
     }

@@ -8,33 +8,42 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var flipped = false
     @State private var showHistory = false
+    @State private var showSettings = false
     @State private var downloadConfiguration: TranslationSession.Configuration?
+
+    private var reduced: Bool { model.settings.reducedGloss }
 
     var body: some View {
         let coordinator = model
-        VStack(spacing: 0) {
+        VStack(spacing: 10) {
             topBar
-            captions
+            CaptionsView(lines: model.lines, style: model.settings.style, mode: model.settings.mode,
+                         isListening: model.isListening, large: sizeClass == .regular ? 42 : 28)
+                .glass(reduced: reduced)
                 .rotationEffect(.degrees(flipped ? 180 : 0))
             // PiP needs its source layer on screen, so it doubles as a small preview.
             HStack {
                 Spacer()
                 VideoSurface(displayLayer: model.renderer.displayLayer)
-                    .frame(width: 192, height: 96)
+                    .frame(width: 192, height: model.settings.style == .ticker ? 33 : 96)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal)
             bottomBar
         }
-        .background(Color.black.ignoresSafeArea())
+        .padding(12)
+        .background(AeroBackground(reduced: reduced))
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showHistory) {
             NavigationStack { HistoryView(model: model) }
         }
+        .sheet(isPresented: $showSettings) {
+            NavigationStack { SettingsView(model: model, models: model.models) }
+                .preferredColorScheme(.dark)
+        }
         .task { await model.activate() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.recover() }
+            if phase == .active { model.recover() } else { model.flushHistory() }
         }
         .onChange(of: model.isListening) { _, listening in
             UIApplication.shared.isIdleTimerDisabled = listening
@@ -64,50 +73,54 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Top bar
-
     private var topBar: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 Circle()
                     .fill(model.isListening ? Color.green : Color.gray)
-                    .frame(width: 10, height: 10)
+                    .frame(width: 12, height: 12)
+                    .shadow(color: model.isListening ? .green : .clear, radius: 6)
                 VStack(alignment: .leading) {
                     Text("iPad Microphone").font(.headline)
-                    Text(model.isListening ? "Listening" : "Paused")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(model.isListening ? "Listening · \(model.activeEngine)" : "Paused")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(action: downloadLanguages) {
-                    Image(systemName: "arrow.down.circle").font(.title2)
-                }
-                .accessibilityLabel("Download Languages")
-                Button { showHistory = true } label: {
-                    Image(systemName: "clock.arrow.circlepath").font(.title2)
-                }
-                .accessibilityLabel("History")
+                iconButton("arrow.down.circle", "Download Languages", action: downloadLanguages)
+                iconButton("clock.arrow.circlepath", "History") { showHistory = true }
+                iconButton("gearshape.fill", "Settings") { showSettings = true }
             }
             HStack {
-                Picker("Spoken language", selection: $model.sourceID) {
+                Picker("Spoken language", selection: $model.settings.sourceID) {
                     ForEach(SpeechLanguage.all) { Text($0.name).tag($0.id) }
                 }
                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                Picker("Translate to", selection: $model.targetID) {
+                Picker("Translate to", selection: $model.settings.targetID) {
                     ForEach(SpeechLanguage.all.filter { $0.id != "zh-TW" }) {
                         Text($0.name).tag($0.translationID)
                     }
                 }
             }
-            Picker("Display mode", selection: $model.mode) {
-                ForEach(DisplayMode.allCases) { Text($0.rawValue).tag($0) }
+            HStack {
+                Picker("Display mode", selection: $model.settings.mode) {
+                    ForEach(DisplayMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Picker("Style", selection: $model.settings.style) {
+                    ForEach(CaptionStyle.allCases) { Text($0.rawValue).tag($0) }
+                }
             }
-            .pickerStyle(.segmented)
             if let notice = model.notice {
-                Text(notice).font(.footnote).foregroundStyle(.orange)
+                Text(notice).font(.footnote).foregroundStyle(.yellow)
             }
         }
-        .padding()
+        .padding(12)
+        .glass(reduced: reduced)
+    }
+
+    private func iconButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.title2).foregroundStyle(.white) }
+            .accessibilityLabel(label)
     }
 
     private func downloadLanguages() {
@@ -120,81 +133,31 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Captions
-
-    private var captions: some View {
-        let large: CGFloat = sizeClass == .regular ? 44 : 30
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
-                    if model.lines.isEmpty {
-                        Text(model.isListening ? "Start speaking…" : "Paused")
-                            .font(.system(size: large))
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(model.lines) { line in
-                        VStack(alignment: .leading, spacing: 6) {
-                            if model.mode != .translated {
-                                Text(line.original)
-                                    .font(.system(size: model.mode == .original ? large : large * 0.65))
-                                    .foregroundStyle(model.mode == .original ? Color.white : Color.gray)
-                            }
-                            if model.mode != .original {
-                                Text(line.translation.isEmpty ? "…" : line.translation)
-                                    .font(.system(size: large, weight: .medium))
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                    }
-                    Color.clear.frame(height: 1).id("end")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-            }
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: model.lines) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
-        }
-    }
-
-    // MARK: - Bottom toolbar
-
     private var bottomBar: some View {
-        HStack {
-            ToolButton(title: "Clear", icon: "trash") { model.clearScreen() }
-            ToolButton(title: model.isListening ? "Pause" : "Resume",
-                       icon: model.isListening ? "pause.circle.fill" : "mic.circle.fill") {
-                model.toggleListening()
+        HStack(alignment: .top) {
+            OrbButton(title: "Clear", icon: "trash", tint: .blue, reduced: reduced) { model.clearScreen() }
+            OrbButton(title: model.isListening ? "Pause" : "Resume",
+                      icon: model.isListening ? "pause.fill" : "mic.fill",
+                      tint: .green, reduced: reduced) { model.toggleListening() }
+            OrbButton(title: "Flip", icon: "arrow.up.arrow.down", tint: .teal, reduced: reduced) {
+                flipped.toggle()
             }
-            ToolButton(title: "Flip", icon: "arrow.up.arrow.down") { flipped.toggle() }
-            PiPButton(pip: model.pip)
+            PiPButton(pip: model.pip, reduced: reduced)
         }
-        .padding()
-    }
-}
-
-private struct ToolButton: View {
-    let title: String
-    let icon: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.title)
-                Text(title).font(.caption)
-            }
-            .frame(maxWidth: .infinity, minHeight: 56)
-        }
+        .padding(10)
+        .glass(reduced: reduced, radius: 32)
     }
 }
 
 private struct PiPButton: View {
     @ObservedObject var pip: PiPController
+    let reduced: Bool
 
     var body: some View {
         VStack {
-            ToolButton(title: pip.isActive ? "Stop PiP" : "Start PiP",
-                       icon: pip.isActive ? "pip.exit" : "pip.enter") { pip.toggle() }
+            OrbButton(title: pip.isActive ? "Stop PiP" : "Start PiP",
+                      icon: pip.isActive ? "pip.exit" : "pip.enter",
+                      tint: .cyan, reduced: reduced) { pip.toggle() }
                 .disabled(!(pip.isPossible || pip.isActive))
             if let error = pip.errorMessage {
                 Text(error).font(.caption2).foregroundStyle(.red)
