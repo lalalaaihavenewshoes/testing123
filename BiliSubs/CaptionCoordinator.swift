@@ -123,6 +123,8 @@ final class CaptionCoordinator: ObservableObject {
         var kind = settings.engine
         var warning: String? = nil
         var provider = makeProvider(kind, pipeline: pipeline, warning: &warning)
+        // SpeechAnalyzer and Whisper can take a while to load the first time.
+        if warning == nil, kind != .legacy { notice = "Preparing \(kind.rawValue)…" }
         do {
             do {
                 try await provider.start()
@@ -155,6 +157,7 @@ final class CaptionCoordinator: ObservableObject {
         } catch {
             provider.stop()
             pipeline.finish()
+            guard current == generation else { return }
             fail(speechAllowed ? error.localizedDescription : "Allow Speech Recognition in Settings > BiliSubs.")
         }
     }

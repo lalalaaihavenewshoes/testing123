@@ -169,7 +169,8 @@ final class CaptionRenderer {
                 let scale = max(size.width / image.size.width, size.height / image.size.height)
                 let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
                 image.draw(in: CGRect(x: (size.width - drawn.width) / 2, y: (size.height - drawn.height) / 2,
-                                      width: drawn.width, height: drawn.height))
+                                      width: drawn.width, height: drawn.height),
+                           blendMode: .normal, alpha: CGFloat(appearance.opacity))
                 UIColor(white: 0, alpha: 0.35).setFill()
                 UIRectFillUsingBlendMode(whole, .normal)
             }

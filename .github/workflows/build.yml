@@ -18,7 +18,10 @@ jobs:
         run: |
           url=https://github.com/ggml-org/whisper.cpp/releases/download/v1.7.5/whisper-v1.7.5-xcframework.zip
           mkdir -p Vendor whisper-tmp
-          if curl -fsSL --retry 3 -o whisper.zip "$url" && unzip -q whisper.zip -d whisper-tmp; then
+          sha=c7faeb328620d6012e130f3d705c51a6ea6c995605f2df50f6e1ad68c59c6c4a
+          if curl -fsSL --retry 3 -o whisper.zip "$url" \
+             && echo "$sha  whisper.zip" | shasum -a 256 -c - \
+             && unzip -q whisper.zip -d whisper-tmp; then
             found=$(find whisper-tmp -type d -name whisper.xcframework | head -1)
             if [ -n "$found" ]; then cp -R "$found" Vendor/; fi
           fi
@@ -27,7 +30,7 @@ jobs:
             echo "Whisper: included" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "SPEC=project.yml" >> "$GITHUB_ENV"
-            echo "::warning::whisper.cpp could not be downloaded; building without it."
+            echo "::warning::whisper.cpp could not be downloaded or verified; building without it."
           fi
       - run: xcodegen generate --spec "$SPEC"
       - name: Build

@@ -42,7 +42,9 @@ final class AudioController {
         try startEngine(tap: nil)
     }
 
-    func startMicrophone(_ settings: SessionOptions, tap: @escaping (AVAudioPCMBuffer) -> Void) throws {
+    /// `tap` must be @Sendable: otherwise a closure written in main-actor code traps on the audio thread.
+    func startMicrophone(_ settings: SessionOptions,
+                         tap: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         stop()
         var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
         if settings.mixWithOthers { options.insert(.mixWithOthers) }
@@ -61,7 +63,7 @@ final class AudioController {
         engine = nil
     }
 
-    private func startEngine(tap: ((AVAudioPCMBuffer) -> Void)?) throws {
+    private func startEngine(tap: (@Sendable (AVAudioPCMBuffer) -> Void)?) throws {
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         engine.attach(player)
