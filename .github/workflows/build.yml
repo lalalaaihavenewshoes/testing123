@@ -8,6 +8,11 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Test caption logic
+        run: |
+          swiftc -swift-version 5 -o logic-tests BiliSubs/Models.swift BiliSubs/CaptionText.swift \
+            BiliSubs/VoiceFilter.swift Tests/main.swift
+          ./logic-tests
       - run: brew install xcodegen
       - run: xcodegen generate
       - name: Build

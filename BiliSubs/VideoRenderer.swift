@@ -2,6 +2,11 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
+struct CaptionRow: Equatable {
+    let text: String
+    let isPrimary: Bool
+}
+
 /// Draws captions (CPU only, so it works in the background) into an AVSampleBufferDisplayLayer.
 @MainActor
 final class CaptionRenderer {
@@ -11,30 +16,32 @@ final class CaptionRenderer {
     private let size = CGSize(width: 1280, height: 400)
     private var frame: CVPixelBuffer?
     private var loop: Task<Void, Never>?
-    private var original = ""
-    private var translation = ""
-    private var mode = DisplayMode.bilingual
+    private var rows: [CaptionRow] = []
 
     init() {
         displayLayer.videoGravity = .resizeAspect
     }
 
-    /// Re-sends the last frame regularly so PiP always has content.
+    /// The tick only checks state; a frame is sent when the text changes or the layer was reset.
     func start() {
         guard loop == nil else { return }
         loop = Task { [weak self] in
             while !Task.isCancelled {
-                self?.enqueue()
-                self?.onTick?()
+                if let self {
+                    if self.displayLayer.sampleBufferRenderer.requiresFlushToResumeDecoding
+                        || self.displayLayer.sampleBufferRenderer.status == .failed {
+                        self.enqueue()
+                    }
+                    self.onTick?()
+                }
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
     }
 
-    func update(original: String, translation: String, mode: DisplayMode) {
-        self.original = original
-        self.translation = translation
-        self.mode = mode
+    func update(_ newRows: [CaptionRow]) {
+        guard frame == nil || newRows != rows else { return }
+        rows = newRows
         frame = draw()
         enqueue()
     }
@@ -63,45 +70,47 @@ final class CaptionRenderer {
         UIColor.black.setFill()
         context.fill(CGRect(origin: .zero, size: size))
 
-        var lines: [(String, UIColor, CGFloat)] = []
-        let source = String(original.suffix(80))
-        let target = String(translation.suffix(160))
-        if original.isEmpty {
-            lines = [("Waiting for speech…", .lightGray, 52)]
-        } else {
-            if mode != .translated { lines.append((source, .lightGray, mode == .original ? 68 : 46)) }
-            if mode != .original { lines.append((target.isEmpty ? "…" : target, .white, 60)) }
-        }
+        let content = rows.isEmpty
+            ? [(text: "Waiting for speech…", color: UIColor.lightGray, size: CGFloat(52))]
+            : rows.map { (text: $0.text,
+                          color: $0.isPrimary ? UIColor.white : UIColor.lightGray,
+                          size: CGFloat($0.isPrimary ? 64 : 48)) }
 
-        let width = size.width - 48
+        // Wide margins clear the rounded corners of the PiP window.
+        let width = size.width - 96
         var scale: CGFloat = 1
         var blocks: [(NSAttributedString, CGFloat)] = []
+        var fits = false
         repeat {
-            blocks = lines.map { line in
+            fits = true
+            blocks = content.map { row in
                 let style = NSMutableParagraphStyle()
                 style.alignment = .center
-                let string = NSAttributedString(string: line.0, attributes: [
-                    .font: UIFont.systemFont(ofSize: line.2 * scale, weight: .semibold),
-                    .foregroundColor: line.1,
-                    .paragraphStyle: style
+                style.lineBreakMode = .byWordWrapping
+                let font = UIFont.systemFont(ofSize: row.size * scale, weight: .semibold)
+                let string = NSAttributedString(string: row.text, attributes: [
+                    .font: font, .foregroundColor: row.color, .paragraphStyle: style
                 ])
-                let height = string.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
-                                                 options: .usesLineFragmentOrigin, context: nil).height
-                return (string, ceil(height))
+                let height = ceil(string.boundingRect(
+                    with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                    options: .usesLineFragmentOrigin, context: nil).height)
+                if height > font.lineHeight * 2.5 { fits = false }   // at most two lines each
+                return (string, height)
             }
-            scale -= 0.08
-        } while blocks.reduce(0, { $0 + $1.1 }) > size.height - 24 && scale > 0.4
+            if blocks.reduce(0, { $0 + $1.1 }) > size.height - 32 { fits = false }
+            scale -= 0.06
+        } while !fits && scale > 0.35
 
         var y = max((size.height - blocks.reduce(0) { $0 + $1.1 }) / 2, 0)
         for (string, height) in blocks {
-            string.draw(with: CGRect(x: 24, y: y, width: width, height: height),
+            string.draw(with: CGRect(x: 48, y: y, width: width, height: height),
                         options: .usesLineFragmentOrigin, context: nil)
             y += height
         }
         return buffer
     }
 
-    private func enqueue() {
+    func enqueue() {
         guard let frame else { return }
         let renderer = displayLayer.sampleBufferRenderer
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {

@@ -38,6 +38,8 @@ struct CaptionLine: Identifiable, Equatable, Sendable {
     let id: String
     var original: String
     var translation: String
+    let start: Date
+    var end: Date
 }
 
 struct HistoryEntry: Codable, Identifiable, Sendable {

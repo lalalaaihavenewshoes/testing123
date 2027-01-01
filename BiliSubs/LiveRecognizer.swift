@@ -29,10 +29,8 @@ final class LiveRecognizer: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var isRunning = false
     private var generation = 0
-    private var segmentID = 0
-    private var text = ""
-    private var segmentStart = Date()
-    private var lastChange = Date()
+    private var segmenter = ClauseSegmenter()
+    private var requestStart = Date()
     private var failures = 0
 
     init(localeID: String,
@@ -61,8 +59,8 @@ final class LiveRecognizer: @unchecked Sendable {
             startRequest()
 
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
-            timer.setEventHandler { [weak self] in self?.checkSegment() }
+            timer.schedule(deadline: .now() + 0.2, repeating: 0.2)
+            timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
         }
@@ -70,7 +68,7 @@ final class LiveRecognizer: @unchecked Sendable {
 
     func stop() {
         queue.sync {
-            commit()
+            emit(segmenter.commitTail(now: Date()))
             isRunning = false
             timer?.cancel()
             timer = nil
@@ -91,8 +89,10 @@ final class LiveRecognizer: @unchecked Sendable {
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
+        request.taskHint = .dictation
         self.request = request
-        text = ""
+        requestStart = Date()
+        segmenter.resetTranscript()
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             self?.handle(result, error, generation: current)
         }
@@ -103,19 +103,14 @@ final class LiveRecognizer: @unchecked Sendable {
 
         if let result {
             failures = 0
-            let latest = result.bestTranscription.formattedString
-            if !latest.isEmpty, latest != text {
-                if text.isEmpty {
-                    segmentID += 1
-                    segmentStart = Date()
-                }
-                text = latest
-                lastChange = Date()
-                emit(isFinal: false)
-            }
+            let transcription = result.bestTranscription
+            emit(segmenter.update(transcription.formattedString, now: Date()))
             // Metadata marks the end of an utterance; the transcript resets after it.
             if result.isFinal || result.speechRecognitionMetadata != nil {
-                commit()
+                // Confidence is only filled in on finished results (0 means unknown).
+                let scores = transcription.segments.map(\.confidence).filter { $0 > 0 }
+                let average = scores.isEmpty ? 1 : scores.reduce(0, +) / Float(scores.count)
+                emit(average < 0.3 ? segmenter.discardTail(now: Date()) : segmenter.commitTail(now: Date()))
                 restart(after: 0)
                 return
             }
@@ -124,39 +119,32 @@ final class LiveRecognizer: @unchecked Sendable {
         if let error {
             failures += 1
             if failures == 10 { onError("Speech: \(error.localizedDescription)") }
-            commit()
+            emit(segmenter.commitTail(now: Date()))
             restart(after: min(Double(failures) * 0.3, 3))
         }
     }
 
-    private func checkSegment() {
-        guard !text.isEmpty else { return }
-        let now = Date()
-        if now.timeIntervalSince(lastChange) > 1.5
-            || now.timeIntervalSince(segmentStart) > 15
-            || text.count > 120 {
-            commit()
+    private func tick() {
+        emit(segmenter.tick(now: Date()))
+        // Start a fresh request before the one-minute mark, preferably between clauses.
+        let age = Date().timeIntervalSince(requestStart)
+        if request != nil, age > 55 || (age > 40 && segmenter.tail.isEmpty) {
+            emit(segmenter.commitTail(now: Date()))
             restart(after: 0)
         }
     }
 
-    private func commit() {
-        guard !text.isEmpty else { return }
-        emit(isFinal: true)
-        text = ""
-    }
-
-    private func emit(isFinal: Bool) {
-        onSegment(CaptionSegment(id: segmentID, text: text, isFinal: isFinal,
-                                 start: segmentStart, end: Date()))
+    private func emit(_ segments: [CaptionSegment]) {
+        segments.forEach(onSegment)
     }
 
     private func restart(after delay: TimeInterval) {
         generation += 1   // ignore callbacks from the old task
         let expected = generation
-        task?.cancel()
-        task = nil
+        let oldRequest = request
+        let oldTask = task
         request = nil
+        task = nil
         if delay == 0 {
             startRequest()
         } else {
@@ -165,5 +153,7 @@ final class LiveRecognizer: @unchecked Sendable {
                 self.startRequest()
             }
         }
+        oldRequest?.endAudio()
+        oldTask?.cancel()
     }
 }

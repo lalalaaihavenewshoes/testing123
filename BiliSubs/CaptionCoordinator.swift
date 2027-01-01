@@ -29,6 +29,10 @@ final class CaptionCoordinator: ObservableObject {
     private var cleared: Set<String> = []
     private var finalJobs: [TranslationJob] = []
     private var partialJob: TranslationJob?
+    private var lastPartialSent = Date.distantPast
+    private var wasInPiP = false
+    /// The text each line's translation was made from, to avoid translating it twice.
+    private var translatedFrom: [String: String] = [:]
 
     init() {
         let defaults = UserDefaults.standard
@@ -46,7 +50,15 @@ final class CaptionCoordinator: ObservableObject {
     func activate() async {
         guard !activated else { return }
         activated = true
-        renderer.onTick = { [weak self] in self?.pip.refresh() }
+        renderer.onTick = { [weak self] in
+            guard let self else { return }
+            self.pip.refresh()
+            // Send the frame again only until PiP is ready, and when PiP opens or closes.
+            if !self.pip.isPossible || self.pip.isActive != self.wasInPiP {
+                self.wasInPiP = self.pip.isActive
+                self.renderer.enqueue()
+            }
+        }
         renderer.start()
         redraw()
         configureTranslation()
@@ -152,27 +164,42 @@ final class CaptionCoordinator: ObservableObject {
             seenText[job.key] = nil
         }
 
+        // An empty segment withdraws words judged to be noise.
+        if segment.text.isEmpty {
+            lines.removeAll { $0.id == job.key }
+            if partialJob?.key == job.key { partialJob = nil }
+            redraw()
+            return
+        }
+
         let sameLanguage = job.source == job.target
         if !cleared.contains(job.key) {
             if let index = lines.lastIndex(where: { $0.id == job.key }) {
                 lines[index].original = segment.text
+                lines[index].end = segment.end
                 if sameLanguage { lines[index].translation = segment.text }
             } else {
                 lines.append(CaptionLine(id: job.key, original: segment.text,
-                                         translation: sameLanguage ? segment.text : ""))
+                                         translation: sameLanguage ? segment.text : "",
+                                         start: segment.start, end: segment.end))
                 if lines.count > 200 { lines.removeFirst(lines.count - 200) }
             }
         }
 
         // A line from before a language change cannot use the new session.
         let outdated = job.source != translationID(for: sourceID) || job.target != targetID
+        if segment.isFinal, partialJob?.key == job.key { partialJob = nil }
         if sameLanguage || outdated {
-            complete(job, translated: "", error: nil)
+            if segment.isFinal { complete(job, translated: "", error: nil) }
         } else if segment.isFinal {
-            if partialJob?.key == job.key { partialJob = nil }
-            finalJobs.append(job)
+            if translatedFrom[job.key] == segment.text,
+               let line = lines.last(where: { $0.id == job.key }) {
+                complete(job, translated: line.translation, error: nil)
+            } else {
+                finalJobs.append(job)
+            }
         } else {
-            partialJob = job
+            partialJob = job   // only the newest unfinished text waits
         }
         redraw()
     }
@@ -205,7 +232,7 @@ final class CaptionCoordinator: ObservableObject {
     nonisolated private static func serveDirectly(_ owner: CaptionCoordinator) async {
         while !Task.isCancelled {
             guard let job = await owner.nextJob() else {
-                try? await Task.sleep(for: .milliseconds(150))
+                try? await Task.sleep(for: .milliseconds(50))
                 continue
             }
             do {
@@ -224,7 +251,7 @@ final class CaptionCoordinator: ObservableObject {
         nonisolated(unsafe) let session = session
         while !Task.isCancelled {
             guard let job = await owner.nextJob() else {
-                try? await Task.sleep(for: .milliseconds(150))
+                try? await Task.sleep(for: .milliseconds(50))
                 continue
             }
             do {
@@ -236,19 +263,26 @@ final class CaptionCoordinator: ObservableObject {
         }
     }
 
+    /// Finished clauses go first. Unfinished text is sent at most every 300 ms.
     private func nextJob() -> TranslationJob? {
         if !finalJobs.isEmpty { return finalJobs.removeFirst() }
-        defer { partialJob = nil }
-        return partialJob
+        guard let job = partialJob, Date().timeIntervalSince(lastPartialSent) >= 0.3 else { return nil }
+        partialJob = nil
+        lastPartialSent = Date()
+        return job
     }
 
     private func complete(_ job: TranslationJob, translated: String, error: String?) {
+        // A result for unfinished text is stale once its clause has been committed.
+        if !job.segment.isFinal, finished.contains(job.key) { return }
         if let error { notice = "Translation: \(error). Try Download Languages." }
         if !translated.isEmpty, let index = lines.lastIndex(where: { $0.id == job.key }) {
             lines[index].translation = translated
+            translatedFrom[job.key] = job.segment.text
             redraw()
         }
         if job.segment.isFinal {
+            translatedFrom[job.key] = nil
             history.append(HistoryEntry(
                 session: historySession, start: job.segment.start, end: job.segment.end,
                 original: job.segment.text, translation: translated))
@@ -278,10 +312,34 @@ final class CaptionCoordinator: ObservableObject {
         defaults.set(mode.rawValue, forKey: "mode")
     }
 
+    /// The PiP window shows only the newest one or two short rows.
     private func redraw() {
-        renderer.update(original: lines.last?.original ?? "",
-                        translation: lines.last?.translation ?? "",
-                        mode: mode)
+        // The previous clause is shown only if there was no pause before the current one.
+        func recent(_ candidates: [CaptionLine]) -> [CaptionLine] {
+            let last = Array(candidates.suffix(2))
+            guard last.count == 2,
+                  last[1].start.timeIntervalSince(last[0].end) < ClauseSegmenter.pause else {
+                return Array(last.suffix(1))
+            }
+            return last
+        }
+
+        var rows: [CaptionRow] = []
+        switch mode {
+        case .original:
+            rows = recent(lines).map { CaptionRow(text: CaptionText.latest($0.original), isPrimary: true) }
+        case .translated:
+            rows = recent(lines.filter { !$0.translation.isEmpty })
+                .map { CaptionRow(text: CaptionText.latest($0.translation), isPrimary: true) }
+        case .bilingual:
+            if let line = lines.last {
+                rows.append(CaptionRow(text: CaptionText.latest(line.original), isPrimary: false))
+                if !line.translation.isEmpty {
+                    rows.append(CaptionRow(text: CaptionText.latest(line.translation), isPrimary: true))
+                }
+            }
+        }
+        renderer.update(rows)
     }
 
     func clearHistory() {
